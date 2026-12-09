@@ -1,7 +1,5 @@
-import { ObjectId } from 'mongodb';
-
 export interface Like {
-  _id?: ObjectId;
+  _id?: string;
   fingerprint: string;
   postSlug: string;
   createdAt: Date;

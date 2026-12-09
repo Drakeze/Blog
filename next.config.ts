@@ -1,4 +1,7 @@
+import { initOpenNextCloudflareForDev } from '@opennextjs/cloudflare';
 import type { NextConfig } from 'next';
+
+initOpenNextCloudflareForDev();
 
 // Explicit image host allowlist. Never use "**" here - the Next image optimizer
 // will fetch any URL it's allowed to, which turns /_next/image into an open

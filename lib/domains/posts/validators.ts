@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * zod is the operator-injection guard: every string that can reach a Mongo
+ * zod is the operator-injection guard: every string that can reach a SQL
  * filter (`slug`, `tag`) is `z.string()`, so an object like `{ $ne: null }`
  * fails `parse` before it touches the driver.
  */

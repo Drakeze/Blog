@@ -1,6 +1,6 @@
+import { getD1, iso, newId } from '@/lib/db';
 import { env } from '@/lib/env';
 import { AppError, Errors } from '@/lib/errors';
-import { blogCollectionNames, getDb } from '@/lib/mongo';
 import type { EmailLog, EmailLogStatus } from '@/models/email-log';
 
 import { getResendClient } from './resend';
@@ -14,14 +14,26 @@ export interface SendEmailInput {
   meta?: Record<string, unknown>;
 }
 
-async function logEmail(
-  row: Omit<EmailLog, '_id' | 'createdAt'> & { status: EmailLogStatus }
-): Promise<void> {
+type LogRow = Omit<EmailLog, '_id' | 'createdAt'> & { status: EmailLogStatus };
+
+/** One batch insert; shared with the newsletter's per-recipient logging. */
+export async function insertEmailLogs(rows: LogRow[]): Promise<void> {
+  const db = await getD1();
+  const now = iso(new Date());
+  await db.batch(
+    rows.map((r) =>
+      db
+        .prepare(
+          'INSERT INTO email_logs (id, "to", template, subject, status, providerMessageId, error, meta, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .bind(newId(), r.to, r.template, r.subject ?? null, r.status, r.providerMessageId ?? null, r.error ?? null, r.meta ? JSON.stringify(r.meta) : null, now)
+    )
+  );
+}
+
+async function logEmail(row: LogRow): Promise<void> {
   try {
-    const db = await getDb();
-    await db
-      .collection<EmailLog>(blogCollectionNames.emailLogs)
-      .insertOne({ ...row, createdAt: new Date() } as EmailLog);
+    await insertEmailLogs([row]);
   } catch (err) {
     console.error('[email] failed to write EmailLog', err);
   }

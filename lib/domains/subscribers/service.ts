@@ -1,28 +1,40 @@
-import crypto from 'crypto';
-import { ObjectId } from 'mongodb';
-
-import { blogCollectionNames, getDb } from '@/lib/mongo';
+import { date, getD1, isId, iso, isUniqueError, newId } from '@/lib/db';
 
 import type { SubscribeInput, Subscriber, SubscriberStatus } from './types';
 
-const FILTER: Record<SubscriberStatus, Record<string, unknown>> = {
-  all: {},
-  confirmed: { confirmed: true },
-  pending: { confirmed: false },
-};
+type Row = Record<string, string | number | null>;
 
-function subsCol() {
-  return getDb().then((db) => db.collection<Subscriber>(blogCollectionNames.subscribers));
+export function toSubscriber(r: Row): Subscriber {
+  return {
+    _id: r.id as string,
+    email: r.email as string,
+    userId: (r.userId as string) ?? undefined,
+    confirmed: r.confirmed === 1,
+    confirmToken: (r.confirmToken as string) ?? undefined,
+    confirmedAt: date(r.confirmedAt as string),
+    unsubscribeToken: r.unsubscribeToken as string,
+    createdAt: new Date(r.createdAt as string),
+  };
 }
 
+const WHERE: Record<SubscriberStatus, string> = {
+  all: '',
+  confirmed: 'WHERE confirmed = 1',
+  pending: 'WHERE confirmed = 0',
+};
+
 export async function listSubscribers(status: SubscriberStatus = 'all'): Promise<Subscriber[]> {
-  const col = await subsCol();
-  return col.find(FILTER[status]).sort({ createdAt: -1 }).toArray();
+  const db = await getD1();
+  const { results } = await db
+    .prepare(`SELECT * FROM subscribers ${WHERE[status]} ORDER BY createdAt DESC`)
+    .all<Row>();
+  return results.map(toSubscriber);
 }
 
 export async function countConfirmed(): Promise<number> {
-  const col = await subsCol();
-  return col.countDocuments({ confirmed: true });
+  const db = await getD1();
+  const row = await db.prepare('SELECT COUNT(*) AS n FROM subscribers WHERE confirmed = 1').first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /**
@@ -33,13 +45,17 @@ export async function countConfirmed(): Promise<number> {
 export async function subscribe(
   input: SubscribeInput
 ): Promise<{ created: boolean; subscriber: Subscriber }> {
-  const col = await subsCol();
+  const db = await getD1();
   const email = input.email.trim().toLowerCase();
 
-  const existing = await col.findOne({ email });
-  if (existing) return { created: false, subscriber: existing };
+  const find = async () =>
+    (await db.prepare('SELECT * FROM subscribers WHERE email = ?').bind(email).first<Row>()) ?? null;
+
+  const existing = await find();
+  if (existing) return { created: false, subscriber: toSubscriber(existing) };
 
   const subscriber: Subscriber = {
+    _id: newId(),
     email,
     userId: input.userId,
     confirmed: false,
@@ -49,13 +65,18 @@ export async function subscribe(
   };
 
   try {
-    const res = await col.insertOne(subscriber);
-    return { created: true, subscriber: { ...subscriber, _id: res.insertedId } };
+    await db
+      .prepare(
+        'INSERT INTO subscribers (id, email, userId, confirmed, confirmToken, unsubscribeToken, createdAt) VALUES (?, ?, ?, 0, ?, ?, ?)'
+      )
+      .bind(subscriber._id, email, input.userId ?? null, subscriber.confirmToken, subscriber.unsubscribeToken, iso(subscriber.createdAt))
+      .run();
+    return { created: true, subscriber };
   } catch (err) {
-    // Unique index on email - a racing duplicate submit lands here.
-    if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
-      const row = await col.findOne({ email });
-      if (row) return { created: false, subscriber: row };
+    // UNIQUE(email) - a racing duplicate submit lands here.
+    if (isUniqueError(err)) {
+      const row = await find();
+      if (row) return { created: false, subscriber: toSubscriber(row) };
     }
     throw err;
   }
@@ -64,29 +85,35 @@ export async function subscribe(
 /**
  * Double opt-in step 2: flip `confirmed` and clear the token. Returns `null` for
  * an unknown/spent token (a second click on the same link also lands here - the
- * token was `$unset` on the first).
+ * token was cleared on the first).
  */
 export async function confirmSubscriber(token: string): Promise<Subscriber | null> {
-  const col = await subsCol();
-  return col.findOneAndUpdate(
-    { confirmToken: token },
-    { $set: { confirmed: true, confirmedAt: new Date() }, $unset: { confirmToken: '' } },
-    { returnDocument: 'after' }
-  );
+  const db = await getD1();
+  const row = await db
+    .prepare(
+      'UPDATE subscribers SET confirmed = 1, confirmedAt = ?, confirmToken = NULL WHERE confirmToken = ? RETURNING *'
+    )
+    .bind(new Date().toISOString(), token)
+    .first<Row>();
+  return row ? toSubscriber(row) : null;
 }
 
-/** Atomic - a double-click can't race findOne against deleteOne. */
+/** Atomic - a double-click can't race a select against the delete. */
 export async function unsubscribe(token: string): Promise<Subscriber | null> {
-  const col = await subsCol();
-  return col.findOneAndDelete({ unsubscribeToken: token });
+  const db = await getD1();
+  const row = await db
+    .prepare('DELETE FROM subscribers WHERE unsubscribeToken = ? RETURNING *')
+    .bind(token)
+    .first<Row>();
+  return row ? toSubscriber(row) : null;
 }
 
 /** Admin: hard-delete one subscriber by id. Returns false for an unknown/invalid id. */
 export async function removeSubscriberById(id: string): Promise<boolean> {
-  if (!ObjectId.isValid(id)) return false;
-  const col = await subsCol();
-  const res = await col.deleteOne({ _id: new ObjectId(id) });
-  return res.deletedCount === 1;
+  if (!isId(id)) return false;
+  const db = await getD1();
+  const res = await db.prepare('DELETE FROM subscribers WHERE id = ?').bind(id).run();
+  return res.meta.changes === 1;
 }
 
 /**
@@ -97,13 +124,12 @@ export async function removeSubscriberById(id: string): Promise<boolean> {
 export async function refreshConfirmToken(
   id: string
 ): Promise<{ email: string; token: string } | null> {
-  if (!ObjectId.isValid(id)) return null;
-  const col = await subsCol();
+  if (!isId(id)) return null;
+  const db = await getD1();
   const token = crypto.randomUUID();
-  const row = await col.findOneAndUpdate(
-    { _id: new ObjectId(id), confirmed: false },
-    { $set: { confirmToken: token } },
-    { returnDocument: 'after' }
-  );
+  const row = await db
+    .prepare('UPDATE subscribers SET confirmToken = ? WHERE id = ? AND confirmed = 0 RETURNING email')
+    .bind(token, id)
+    .first<{ email: string }>();
   return row ? { email: row.email, token } : null;
 }

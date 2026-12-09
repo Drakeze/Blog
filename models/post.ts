@@ -1,9 +1,7 @@
-import { ObjectId } from 'mongodb';
-
 export type PostStatus = 'draft' | 'published';
 
 export interface Post {
-  _id?: ObjectId;
+  _id?: string;
   title: string;
   slug: string;
   /** Previous slugs, newest last. `/[slug]` 301s to the current slug when a request hits one of these. */
