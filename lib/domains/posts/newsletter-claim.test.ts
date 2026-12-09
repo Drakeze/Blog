@@ -1,18 +1,21 @@
 import { expect, mock, test } from 'bun:test';
 
-// The claim filters on `newsletterSentAt: { $exists: false }`, so once it's set
-// the same filter no longer matches - model that with a one-shot fake.
+// The claim is `UPDATE ... WHERE newsletterSentAt IS NULL`, so once it's set the
+// same statement matches no rows - model that with a one-shot fake.
 let claimed = false;
 
-mock.module('@/lib/mongo', () => ({
-  blogCollectionNames: { posts: 'posts' },
-  getDb: async () => ({
-    collection: () => ({
-      findOneAndUpdate: async () => {
-        if (claimed) return null;
-        claimed = true;
-        return { slug: 'a-post' }; // the pre-update doc - non-null means "claimed"
-      },
+const realDb = await import('@/lib/db');
+mock.module('@/lib/db', () => ({
+  ...realDb,
+  getD1: async () => ({
+    prepare: () => ({
+      bind: () => ({
+        run: async () => {
+          if (claimed) return { meta: { changes: 0 } };
+          claimed = true;
+          return { meta: { changes: 1 } };
+        },
+      }),
     }),
   }),
 }));

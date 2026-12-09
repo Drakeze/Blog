@@ -1,12 +1,10 @@
 import { render } from '@react-email/components';
-import { ObjectId } from 'mongodb';
 
 import { CommentNotificationEmail } from '@/emails/comment-notification';
 import { ConfirmSubscriptionEmail } from '@/emails/confirm-subscription';
+import { getById } from '@/lib/domains/comments/service';
+import { getPostBySlug } from '@/lib/domains/posts/service';
 import { env } from '@/lib/env';
-import { blogCollectionNames, getDb } from '@/lib/mongo';
-import type { Comment } from '@/models/comment';
-import type { Post } from '@/models/post';
 
 import { sendEmail } from './send';
 
@@ -47,12 +45,7 @@ export async function sendReplyNotification({
   replyContent: string;
 }): Promise<void> {
   try {
-    if (!ObjectId.isValid(parentCommentId)) return;
-    const db = await getDb();
-
-    const parent = await db
-      .collection<Comment>(blogCollectionNames.comments)
-      .findOne({ _id: new ObjectId(parentCommentId) });
+    const parent = await getById(parentCommentId);
     if (!parent || parent.userId === replyingUserId) return;
 
     const { clerkClient } = await import('@clerk/nextjs/server');
@@ -61,9 +54,7 @@ export async function sendReplyNotification({
     const email = user.emailAddresses[0]?.emailAddress;
     if (!email) return;
 
-    const post = await db
-      .collection<Post>(blogCollectionNames.posts)
-      .findOne({ slug: postId }, { projection: { title: 1 } });
+    const post = await getPostBySlug(postId);
     const postTitle = post?.title ?? postId;
 
     const html = await render(

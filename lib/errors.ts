@@ -10,7 +10,7 @@ import { ZodError } from 'zod';
  */
 
 export type ErrorCode =
-  'BAD_REQUEST' | 'UNAUTHORIZED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'INTERNAL';
+  'BAD_REQUEST' | 'UNAUTHORIZED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'RATE_LIMITED' | 'INTERNAL';
 
 export class AppError extends Error {
   status: number;
@@ -33,6 +33,7 @@ export const Errors = {
   forbidden: (msg = 'Forbidden') => new AppError(msg, 403, 'FORBIDDEN'),
   notFound: (msg = 'Not found') => new AppError(msg, 404, 'NOT_FOUND'),
   conflict: (msg = 'Conflict', details?: unknown) => new AppError(msg, 409, 'CONFLICT', details),
+  tooMany: (msg = 'Too many requests') => new AppError(msg, 429, 'RATE_LIMITED'),
   internal: (msg = 'Internal server error', details?: unknown) =>
     new AppError(msg, 500, 'INTERNAL', details),
 };

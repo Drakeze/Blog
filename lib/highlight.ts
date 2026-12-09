@@ -36,10 +36,16 @@ let highlighterPromise: Promise<Highlighter> | null = null;
 
 function getHighlighter(): Promise<Highlighter> {
   if (!highlighterPromise) {
-    highlighterPromise = import('shiki').then((shiki) =>
+    // JS regex engine: Workers forbid the runtime WebAssembly compile that Shiki's
+    // default Oniguruma engine needs (every post page 500'd with it).
+    highlighterPromise = Promise.all([
+      import('shiki'),
+      import('shiki/engine/javascript'),
+    ]).then(([shiki, { createJavaScriptRegexEngine }]) =>
       shiki.createHighlighter({
         themes: ['github-light-high-contrast', 'github-dark-high-contrast'],
         langs: [...LANGS],
+        engine: createJavaScriptRegexEngine(),
       })
     );
   }

@@ -1,18 +1,19 @@
-import crypto from 'crypto';
-import { MongoClient } from 'mongodb';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+import { newId } from '@/lib/db';
 import type { Post } from '@/models/post';
 import type { Subscriber } from '@/models/subscriber';
 
-const DATABASE_URL = process.env.DATABASE_URL;
-if (!DATABASE_URL) throw new Error('DATABASE_URL is not set');
-
-const dbName = DATABASE_URL.match(/\/([^/?]+)(\?|$)/)?.[1] ?? '';
-if (!dbName.endsWith('_dev')) {
-  console.error(
-    `Refusing to seed "${dbName}" - the target database name must end in "_dev".\n` +
-      `Point DATABASE_URL at blog_db_dev before seeding.`
-  );
+// Seeds LOCAL D1 by default (what `bun dev` uses). `SEED_REMOTE=1` targets the
+// real database - refused unless you also pass `--yes-really`.
+//   bun run seed
+const remote = Boolean(process.env.SEED_REMOTE);
+if (remote && !process.argv.includes('--yes-really')) {
+  console.error('Refusing to seed the REMOTE database without --yes-really.');
   process.exit(1);
 }
 
@@ -161,24 +162,32 @@ const subscribers: Subscriber[] = [
   },
 ];
 
-async function seed() {
-  console.log(`Seeding ${dbName} …`);
-  const client = new MongoClient(DATABASE_URL!);
-  await client.connect();
-  const db = client.db();
 
-  await db.collection('posts').deleteMany({ authorId: author.authorId });
-  await db.collection('subscribers').deleteMany({ email: /@seed\.example$/ });
+const q = (v: unknown) =>
+  v == null ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replace(/'/g, "''")}'`;
+const d = (x?: Date) => (x ? x.toISOString() : null);
 
-  const p = await db.collection('posts').insertMany(posts);
-  console.log(`✓ ${p.insertedCount} posts`);
-  const s = await db.collection('subscribers').insertMany(subscribers);
-  console.log(`✓ ${s.insertedCount} subscribers`);
+const sql: string[] = [
+  `DELETE FROM posts WHERE authorId = ${q(author.authorId)};`,
+  "DELETE FROM subscribers WHERE email LIKE '%@seed.example';",
+  ...posts.map(
+    (p) =>
+      `INSERT INTO posts (id, slug, title, content, excerpt, coverImage, tags, slugHistory, status, authorId, authorName, authorImageUrl, publishedAt, createdAt, updatedAt) VALUES (${[
+        newId(), p.slug, p.title, p.content, p.excerpt, p.coverImage, JSON.stringify(p.tags), JSON.stringify(p.slugHistory),
+        p.status, p.authorId, p.authorName, p.authorImageUrl, d(p.publishedAt), d(p.createdAt), d(p.updatedAt),
+      ].map(q).join(', ')});`
+  ),
+  ...subscribers.map(
+    (s) =>
+      `INSERT INTO subscribers (id, email, confirmed, confirmToken, confirmedAt, unsubscribeToken, createdAt) VALUES (${[
+        newId(), s.email, s.confirmed ? 1 : 0, s.confirmToken, d(s.confirmedAt), s.unsubscribeToken, d(s.createdAt),
+      ].map(q).join(', ')});`
+  ),
+];
 
-  await client.close();
-}
-
-seed().catch((err) => {
-  console.error('Seed failed:', err);
-  process.exit(1);
+const file = join(mkdtempSync(join(tmpdir(), 'seed-')), 'seed.sql');
+writeFileSync(file, sql.join('\n'));
+execFileSync('bunx', ['wrangler', 'd1', 'execute', 'DB', remote ? '--remote' : '--local', '--file', file], {
+  stdio: 'inherit',
 });
+console.log(`✓ ${posts.length} posts, ${subscribers.length} subscribers (${remote ? 'remote' : 'local'})`);

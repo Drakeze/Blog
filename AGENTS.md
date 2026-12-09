@@ -5,9 +5,9 @@ Guidance for coding agents working in this repository.
 ## What this is
 
 **Thinking Out Loud** - `blog.drakeze.com`. A single-author blog with a
-Clerk-gated admin dashboard, a proper double-opt-in newsletter, Atlas Search, and
+Clerk-gated admin dashboard, a proper double-opt-in newsletter, full-text search (D1 FTS5), and
 a remote MCP connector for drafting posts from Claude. Posts are Markdown stored
-in MongoDB. **No Prisma, no ORM** - native `mongodb` driver only.
+in Cloudflare D1 (SQLite), served by Workers via OpenNext. **No ORM** - raw SQL through `getD1()`.
 
 ## Runtime & commands
 
@@ -31,8 +31,8 @@ CI (`.github/workflows/ci.yml`) runs lint + type-check + test + build on every p
 - **`app/`** - App Router. `app/(public)/` reader-facing, `app/admin/` dashboard,
   `app/api/` route handlers. Post URLs are `/[slug]` (not `/blog/[slug]`).
 - **`lib/`** - the only place that talks to infrastructure.
-  - `lib/mongo.ts` - `getDb()`, the sole Mongo accessor. DB name comes from the
-    `DATABASE_URL` path (`blog_db_dev` local/preview, `blog_db` prod).
+  - `lib/db.ts` - `getD1()`, the sole database accessor (the `DB` binding), plus id/date/json helpers.
+    Schema lives in `migrations/` (`bun run db:migrate`). `lib/rate-limit.ts` is a D1-backed limiter.
   - `lib/auth.ts` - `isAdmin()` (Clerk userId / email allowlist) + `requireAdminApi()`.
   - `lib/env.ts` - all `process.env` access. Non-throwing (zod `safeParse` +
     defaults + `.configured` booleans). Never make it throw.
@@ -53,7 +53,7 @@ CI (`.github/workflows/ci.yml`) runs lint + type-check + test + build on every p
     `notifications.ts` (subscription confirmation, reply notifications).
 - **`emails/`** - React Email templates (`newsletter`, `comment-notification`,
   `confirm-subscription`).
-- **`models/`** - plain TS interfaces for Mongo documents. No logic.
+- **`models/`** - plain TS interfaces for rows (mapped from SQL in each service). No logic.
 - **`scripts/`** - one-off Bun scripts.
 
 ## Conventions
@@ -63,8 +63,8 @@ CI (`.github/workflows/ci.yml`) runs lint + type-check + test + build on every p
 - **Admin gate**: route handlers call `requireAdminApi()` (early return); per-user
   routes call `requireUserId()` (throws 401 inside the `try`). Server components
   call `isAdmin()` then `redirect()`. `proxy.ts` only enforces *authentication* on `/admin`.
-- Untrusted string input that reaches a Mongo filter must pass a `z.string()` in the
-  entity's `validators.ts` (operator-injection guard).
+- Untrusted string input that reaches SQL must be bound with `.bind()` (never string-built) and pass a
+  `z.string()` in the entity's `validators.ts`.
 - `@/*` → repo root. Keep files under 500 lines. Bun, not npm.
 - Design tokens live in `app/globals.css` (warm paper / oxblood-claret,
   Newsreader / Hanken Grotesk / JetBrains Mono). Approved artifact:
@@ -73,14 +73,14 @@ CI (`.github/workflows/ci.yml`) runs lint + type-check + test + build on every p
 ## Stack
 
 Next.js 16 · React 19 · TypeScript 5 (strict) · Tailwind v4 (`@tailwindcss/postcss`)
-· MongoDB (native driver) · Clerk · Resend · PostHog · Cloudflare R2 · Vercel.
+· Cloudflare D1 · Clerk · Resend · PostHog · Cloudflare R2 · Cloudflare Workers (OpenNext).
 
 <!-- BEGIN:nextjs-agent-rules -->
 
 # This is NOT the Next.js you know
 
-This version has breaking changes - APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
-This block is written and re-added by `next dev` - verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->

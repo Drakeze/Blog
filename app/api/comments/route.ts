@@ -1,4 +1,5 @@
 import { currentUser } from '@clerk/nextjs/server';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 import { apiError, apiOk } from '@/lib/api';
 import { requireUserId } from '@/lib/auth';
@@ -42,13 +43,16 @@ export async function POST(req: Request) {
     });
 
     if (parentId) {
-      void sendReplyNotification({
+      // waitUntil keeps the Worker alive after the response is sent.
+      (await getCloudflareContext({ async: true })).ctx.waitUntil(
+        sendReplyNotification({
         parentCommentId: parentId,
         replyingUserId: userId,
         replierDisplayName: comment.userDisplayName,
         postId,
         replyContent: comment.content,
-      });
+        })
+      );
     }
 
     return apiOk(comment, 201);

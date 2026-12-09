@@ -8,26 +8,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plate } from '@/components/site/plate';
 import type { SearchHit } from '@/lib/search';
 
-type HighlightText = { value: string; type: 'hit' | 'text' };
-type Highlight = { path: string; texts: HighlightText[] };
-
-/** Render an Atlas Search highlight fragment with the matched spans marked. */
+/** Render the FTS5 snippet; the server wraps matched spans in \u0001 … \u0002. */
 function Snippet({ hit }: { hit: SearchHit }) {
-  const hl = (hit.highlights as Highlight[] | undefined)?.find((h) => h.path !== 'title');
-  if (!hl) return <>{hit.excerpt}</>;
+  if (!hit.snippet.includes('\u0001')) return <>{hit.excerpt}</>;
   return (
     <>
-      …
-      {hl.texts.map((t, i) =>
-        t.type === 'hit' ? (
-          <mark key={i} className="rounded-[2px] bg-accent px-0.5 text-accent-foreground">
-            {t.value}
-          </mark>
-        ) : (
-          <span key={i}>{t.value}</span>
-        )
-      )}
-      …
+      {hit.snippet.split('\u0001').map((part, i) => {
+        if (i === 0) return <span key={i}>{part}</span>;
+        const [hitText, rest = ''] = part.split('\u0002');
+        return (
+          <span key={i}>
+            <mark className="rounded-[2px] bg-accent px-0.5 text-accent-foreground">{hitText}</mark>
+            {rest}
+          </span>
+        );
+      })}
     </>
   );
 }
