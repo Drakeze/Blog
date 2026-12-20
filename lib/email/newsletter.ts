@@ -1,17 +1,15 @@
 import { render } from '@react-email/components';
 import crypto from 'crypto';
-import type { Db } from 'mongodb';
 
 import { NewsletterEmail } from '@/emails/newsletter';
+import { getD1 } from '@/lib/db';
 import { listSubscribers } from '@/lib/domains/subscribers/service';
 import { env } from '@/lib/env';
-import { blogCollectionNames, getDb } from '@/lib/mongo';
-import type { EmailLog } from '@/models/email-log';
 import type { Post } from '@/models/post';
 import type { Subscriber } from '@/models/subscriber';
 
 import { getResendClient } from './resend';
-import { sendEmail } from './send';
+import { insertEmailLogs, sendEmail } from './send';
 
 const CHUNK = 100; // Resend batch limit
 
@@ -20,13 +18,14 @@ interface Rendered {
   html: string;
 }
 
-async function renderFor(post: Post, sub: Subscriber, db: Db): Promise<Rendered> {
+async function renderFor(post: Post, sub: Subscriber): Promise<Rendered> {
   let token = sub.unsubscribeToken;
   if (!token) {
     token = crypto.randomUUID();
-    await db
-      .collection<Subscriber>(blogCollectionNames.subscribers)
-      .updateOne({ _id: sub._id }, { $set: { unsubscribeToken: token } });
+    await (await getD1())
+      .prepare('UPDATE subscribers SET unsubscribeToken = ? WHERE id = ?')
+      .bind(token, sub._id)
+      .run();
   }
 
   const html = await render(
@@ -46,15 +45,13 @@ async function renderFor(post: Post, sub: Subscriber, db: Db): Promise<Rendered>
 }
 
 async function writeLogs(
-  db: Db,
   recipients: string[],
   post: Post,
   status: 'sent' | 'failed',
   error?: string
 ): Promise<void> {
   if (recipients.length === 0) return;
-  const now = new Date();
-  await db.collection<EmailLog>(blogCollectionNames.emailLogs).insertMany(
+  await insertEmailLogs(
     recipients.map((to) => ({
       to,
       template: 'newsletter',
@@ -62,8 +59,7 @@ async function writeLogs(
       status,
       error,
       meta: { postSlug: post.slug },
-      createdAt: now,
-    })) as EmailLog[]
+    }))
   );
 }
 
@@ -82,14 +78,13 @@ async function writeLogs(
 export async function sendNewsletterToConfirmedSubscribers(
   post: Post
 ): Promise<{ sent: number; failed: number; total: number }> {
-  const db = await getDb();
   const subscribers = await listSubscribers('confirmed');
   let sent = 0;
   let failed = 0;
 
   if (env.EMAIL_DELIVERY_MODE !== 'live') {
     for (const sub of subscribers) {
-      const { to, html } = await renderFor(post, sub, db);
+      const { to, html } = await renderFor(post, sub);
       try {
         await sendEmail({
           to,
@@ -106,7 +101,7 @@ export async function sendNewsletterToConfirmedSubscribers(
   } else {
     for (let i = 0; i < subscribers.length; i += CHUNK) {
       const batch = subscribers.slice(i, i + CHUNK);
-      const rendered = await Promise.all(batch.map((s) => renderFor(post, s, db)));
+      const rendered = await Promise.all(batch.map((s) => renderFor(post, s)));
 
       let ok = false;
       let errMsg: string | undefined;
@@ -129,7 +124,6 @@ export async function sendNewsletterToConfirmedSubscribers(
       sent += ok ? batch.length : 0;
       failed += ok ? 0 : batch.length;
       await writeLogs(
-        db,
         rendered.map((r) => r.to),
         post,
         ok ? 'sent' : 'failed',
@@ -140,9 +134,10 @@ export async function sendNewsletterToConfirmedSubscribers(
   }
 
   if (post._id) {
-    await db
-      .collection<Post>(blogCollectionNames.posts)
-      .updateOne({ _id: post._id }, { $set: { newsletterSentAt: new Date() } });
+    await (await getD1())
+      .prepare('UPDATE posts SET newsletterSentAt = ? WHERE id = ?')
+      .bind(new Date().toISOString(), post._id)
+      .run();
   }
 
   return { sent, failed, total: subscribers.length };

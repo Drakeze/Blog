@@ -1,5 +1,3 @@
-import { ObjectId } from 'mongodb';
-
 export type EmailLogStatus = 'queued' | 'sent' | 'failed' | 'skipped';
 
 /**
@@ -8,7 +6,7 @@ export type EmailLogStatus = 'queued' | 'sent' | 'failed' | 'skipped';
  * without depending on the Resend dashboard.
  */
 export interface EmailLog {
-  _id?: ObjectId;
+  _id?: string;
   to: string;
   template: string; // "newsletter" | "confirm-subscription" | "comment-notification" | ...
   subject?: string;

@@ -22,6 +22,8 @@ export type PostUpdateInput = Partial<PostInput>;
 export interface ListPostsParams {
   status?: PostStatus | 'all';
   tag?: string;
+  /** `updated` = most recently edited first (admin overview); default is newest published. */
+  sort?: 'updated';
   page?: number;
   limit?: number;
 }

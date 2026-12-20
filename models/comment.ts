@@ -1,7 +1,5 @@
-import { ObjectId } from 'mongodb';
-
 export interface Comment {
-  _id?: ObjectId;
+  _id?: string;
   postId: string; // post slug
   userId: string;
   userDisplayName: string;

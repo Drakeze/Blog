@@ -33,6 +33,8 @@ coverage/
 
 # Deploy
 .vercel/
+.open-next/
+.wrangler/
 
 # OS / editor
 .DS_Store

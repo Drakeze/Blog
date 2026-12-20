@@ -3,8 +3,8 @@
 The blog at [blog.drakeze.com](https://blog.drakeze.com) - software, systems, and
 the craft of building things.
 
-Next.js 16 · React 19 · TypeScript · Tailwind v4 · MongoDB (native driver) ·
-Clerk · Resend · Cloudflare R2 · deployed on Vercel.
+Next.js 16 · React 19 · TypeScript · Tailwind v4 · Cloudflare D1 ·
+Clerk · Resend · Cloudflare R2 · deployed on Cloudflare Workers.
 
 ```bash
 bun install

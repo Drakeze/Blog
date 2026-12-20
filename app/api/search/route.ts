@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { apiError } from '@/lib/api';
+import { Errors } from '@/lib/errors';
+import { clientIp, isRateLimited } from '@/lib/rate-limit';
 import { searchPosts } from '@/lib/search';
 
 const querySchema = z.object({
@@ -10,11 +12,12 @@ const querySchema = z.object({
 });
 
 // CDN-cached: search results tolerate a minute of staleness, and this keeps a
-// burst of identical queries off Atlas Search.
+// burst of identical queries off the database.
 const CACHE = 'public, s-maxage=60, stale-while-revalidate=300';
 
 export async function GET(req: Request) {
   try {
+    if (await isRateLimited(`search:${clientIp(req)}`, 30, 60)) throw Errors.tooMany();
     const { searchParams } = new URL(req.url);
     const parsed = querySchema.safeParse(Object.fromEntries(searchParams));
 

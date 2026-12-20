@@ -24,7 +24,6 @@ const bool = z
   .transform((v) => v === 'true');
 
 const schema = z.object({
-  DATABASE_URL: z.string().optional().default(''),
   NEXT_PUBLIC_SITE_URL: z.string().optional().default('http://localhost:3000'),
 
   RESEND_API_KEY: z.string().optional().default(''),
@@ -76,7 +75,6 @@ const clerkKeyModeMismatch =
   pubMode !== secMode;
 
 export const env = {
-  DATABASE_URL: raw.DATABASE_URL,
   SITE_URL: raw.NEXT_PUBLIC_SITE_URL,
   RESEND_API_KEY: raw.RESEND_API_KEY,
   RESEND_FROM_EMAIL: raw.RESEND_FROM_EMAIL,
@@ -109,10 +107,6 @@ export const authConfig = {
   adminEmails: env.CLERK_ADMIN_EMAILS,
   adminUserIds: env.CLERK_ADMIN_USER_IDS,
   hasAdminAllowlist: Boolean(env.CLERK_ADMIN_EMAILS.length || env.CLERK_ADMIN_USER_IDS.length),
-} as const;
-
-export const databaseConfig = {
-  configured: Boolean(env.DATABASE_URL),
 } as const;
 
 export const storageConfig = {

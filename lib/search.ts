@@ -1,4 +1,4 @@
-import { getDb } from './mongo';
+import { getD1, json } from './db';
 
 export interface SearchHit {
   slug: string;
@@ -8,50 +8,45 @@ export interface SearchHit {
   tags: string[];
   publishedAt?: Date;
   score: number;
-  /** Atlas Search highlight fragments - `[{ path, texts: [{ value, type }] }]`. */
-  highlights: unknown[];
+  /** Body fragment around the match; matched spans are wrapped in \u0001 … \u0002. Empty if the match was only in title/excerpt/tags. */
+  snippet: string;
 }
 
 /**
- * Full-text search over published posts via the `posts_search` Atlas Search
- * index (see `atlas/posts_search.json`). Fuzzy (`maxEdits: 1`) so typos still
- * land. `status` is filtered post-`$search` with a plain `$match` - the archive
- * is small enough that it doesn't hurt relevance.
+ * Full-text search over published posts via the `posts_fts` FTS5 table
+ * (migrations/0001_init.sql). Every word is a prefix match, all words must hit,
+ * ranked by bm25 with title weighted highest.
+ *
+ * ponytail: no typo tolerance (Atlas fuzzy matching is gone) - add a trigram
+ * index if misspelled queries turn out to matter.
  */
 export async function searchPosts(q: string, limit = 20): Promise<SearchHit[]> {
-  const query = q.trim();
-  if (!query) return [];
+  // Letters/digits only, so user input can never be FTS5 query syntax.
+  const words = q.match(/[\p{L}\p{N}]+/gu)?.slice(0, 8);
+  if (!words?.length) return [];
+  const match = words.map((w) => `"${w}"*`).join(' ');
 
-  const db = await getDb();
-  return db
-    .collection('posts')
-    .aggregate<SearchHit>([
-      {
-        $search: {
-          index: 'posts_search',
-          text: {
-            query,
-            path: ['title', 'excerpt', 'content', 'tags'],
-            fuzzy: { maxEdits: 1, prefixLength: 1 },
-          },
-          highlight: { path: ['title', 'excerpt', 'content'] },
-        },
-      },
-      { $match: { status: 'published' } },
-      { $limit: limit },
-      {
-        $project: {
-          _id: 0,
-          slug: 1,
-          title: 1,
-          excerpt: 1,
-          coverImage: 1,
-          tags: 1,
-          publishedAt: 1,
-          score: { $meta: 'searchScore' },
-          highlights: { $meta: 'searchHighlights' },
-        },
-      },
-    ])
-    .toArray();
+  const db = await getD1();
+  const { results } = await db
+    .prepare(
+      `SELECT p.slug, p.title, p.excerpt, p.coverImage, p.tags, p.publishedAt,
+              -bm25(posts_fts, 10, 3, 1, 5) AS score,
+              snippet(posts_fts, 2, char(1), char(2), '…', 24) AS snippet
+       FROM posts_fts JOIN posts p ON p.rowid = posts_fts.rowid
+       WHERE posts_fts MATCH ? AND p.status = 'published'
+       ORDER BY bm25(posts_fts, 10, 3, 1, 5) LIMIT ?`
+    )
+    .bind(match, limit)
+    .all<Record<string, string | number | null>>();
+
+  return results.map((r) => ({
+    slug: r.slug as string,
+    title: r.title as string,
+    excerpt: r.excerpt as string,
+    coverImage: (r.coverImage as string) ?? undefined,
+    tags: json<string[]>(r.tags as string, []),
+    publishedAt: r.publishedAt ? new Date(r.publishedAt as string) : undefined,
+    score: r.score as number,
+    snippet: String(r.snippet ?? ''),
+  }));
 }

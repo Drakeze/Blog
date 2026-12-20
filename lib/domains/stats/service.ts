@@ -1,7 +1,6 @@
-import { blogCollectionNames, getDb } from '@/lib/mongo';
+import { getD1 } from '@/lib/db';
+import { listPosts } from '@/lib/domains/posts/service';
 import type { PostSummary } from '@/models/post';
-
-const C = blogCollectionNames;
 
 export interface DayCount {
   /** `YYYY-MM-DD` (UTC). */
@@ -26,28 +25,19 @@ function daysAgo(n: number): Date {
   return d;
 }
 
-/** Aggregate a `createdAt` collection into per-UTC-day counts since `since`, gap-filled to `days` buckets. */
-async function dailyCounts(
-  collection: string,
-  since: Date,
-  days: number,
-  match: Record<string, unknown> = {}
-): Promise<DayCount[]> {
-  const db = await getDb();
-  const rows = await db
-    .collection(collection)
-    .aggregate<{ _id: string; count: number }>([
-      { $match: { ...match, createdAt: { $gte: since } } },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } },
-          count: { $sum: 1 },
-        },
-      },
-    ])
-    .toArray();
+type Table = 'likes' | 'comments' | 'subscribers';
 
-  const byDay = new Map(rows.map((r) => [r._id, r.count]));
+/** Per-UTC-day counts of a `createdAt` table since `since`, gap-filled to `days` buckets. */
+async function dailyCounts(table: Table, since: Date, days: number): Promise<DayCount[]> {
+  const db = await getD1();
+  const { results } = await db
+    .prepare(
+      `SELECT substr(createdAt, 1, 10) AS day, COUNT(*) AS count FROM ${table} WHERE createdAt >= ? GROUP BY day`
+    )
+    .bind(since.toISOString())
+    .all<{ day: string; count: number }>();
+
+  const byDay = new Map(results.map((r) => [r.day, r.count]));
   const out: DayCount[] = [];
   for (let i = days - 1; i >= 0; i--) {
     const day = daysAgo(i).toISOString().slice(0, 10);
@@ -64,45 +54,32 @@ export interface Analytics {
 }
 
 export async function getAnalytics(): Promise<Analytics> {
-  const db = await getDb();
+  const db = await getD1();
   const since = daysAgo(29);
 
-  const [likesByDay, commentsByDay, topPosts] = await Promise.all([
-    dailyCounts(C.likes, since, 30),
-    dailyCounts(C.comments, since, 30),
+  const [likesByDay, commentsByDay, top] = await Promise.all([
+    dailyCounts('likes', since, 30),
+    dailyCounts('comments', since, 30),
     db
-      .collection(C.likes)
-      .aggregate<{ _id: string; likes: number; title: string }>([
-        { $group: { _id: '$postSlug', likes: { $sum: 1 } } },
-        { $sort: { likes: -1 } },
-        { $limit: 10 },
-        {
-          $lookup: {
-            from: C.posts,
-            localField: '_id',
-            foreignField: 'slug',
-            as: 'post',
-          },
-        },
-        { $set: { title: { $ifNull: [{ $first: '$post.title' }, '$_id'] } } },
-        { $project: { post: 0 } },
-      ])
-      .toArray(),
+      .prepare(
+        `SELECT l.postSlug AS slug, COALESCE(p.title, l.postSlug) AS title, COUNT(*) AS likes
+         FROM likes l LEFT JOIN posts p ON p.slug = l.postSlug
+         GROUP BY l.postSlug ORDER BY likes DESC LIMIT 10`
+      )
+      .all<{ slug: string; title: string; likes: number }>(),
   ]);
 
-  return {
-    likesByDay,
-    commentsByDay,
-    topPosts: topPosts.map((p) => ({ slug: p._id, title: p.title, likes: p.likes })),
-  };
+  return { likesByDay, commentsByDay, topPosts: top.results };
 }
 
 export async function getAdminOverview(): Promise<AdminOverview> {
-  const db = await getDb();
-  const posts = db.collection(C.posts);
-  const subs = db.collection(C.subscribers);
-  const likes = db.collection(C.likes);
-  const comments = db.collection(C.comments);
+  const db = await getD1();
+  const n = (sql: string, ...args: unknown[]) =>
+    db
+      .prepare(sql)
+      .bind(...args)
+      .first<{ n: number }>()
+      .then((r) => r?.n ?? 0);
 
   const [
     published,
@@ -113,30 +90,26 @@ export async function getAdminOverview(): Promise<AdminOverview> {
     commentTotal,
     likesLast7,
     likesLast30,
-    recentPosts,
+    recent,
     subscriberGrowth,
   ] = await Promise.all([
-    posts.countDocuments({ status: 'published' }),
-    posts.countDocuments({ status: 'draft' }),
-    subs.countDocuments({ confirmed: true }),
-    subs.countDocuments({ confirmed: false }),
-    likes.estimatedDocumentCount(),
-    comments.estimatedDocumentCount(),
-    likes.countDocuments({ createdAt: { $gte: daysAgo(7) } }),
-    likes.countDocuments({ createdAt: { $gte: daysAgo(30) } }),
-    posts
-      .find({}, { projection: { content: 0 } })
-      .sort({ updatedAt: -1 })
-      .limit(6)
-      .toArray(),
-    dailyCounts(C.subscribers, daysAgo(29), 30),
+    n("SELECT COUNT(*) AS n FROM posts WHERE status = 'published'"),
+    n("SELECT COUNT(*) AS n FROM posts WHERE status = 'draft'"),
+    n('SELECT COUNT(*) AS n FROM subscribers WHERE confirmed = 1'),
+    n('SELECT COUNT(*) AS n FROM subscribers WHERE confirmed = 0'),
+    n('SELECT COUNT(*) AS n FROM likes'),
+    n('SELECT COUNT(*) AS n FROM comments'),
+    n('SELECT COUNT(*) AS n FROM likes WHERE createdAt >= ?', daysAgo(7).toISOString()),
+    n('SELECT COUNT(*) AS n FROM likes WHERE createdAt >= ?', daysAgo(30).toISOString()),
+    listPosts({ status: 'all', limit: 6, sort: 'updated' }),
+    dailyCounts('subscribers', daysAgo(29), 30),
   ]);
 
   return {
     posts: { published, drafts },
     subscribers: { confirmed, pending },
     engagement: { likes: likeTotal, comments: commentTotal, likesLast7, likesLast30 },
-    recentPosts: recentPosts as unknown as PostSummary[],
+    recentPosts: recent.posts,
     subscriberGrowth,
   };
 }

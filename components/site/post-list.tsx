@@ -1,8 +1,8 @@
 import Image from 'next/image';
 import Link from 'next/link';
 
-import { Badge } from '@/components/ui/badge';
 import { Plate } from '@/components/site/plate';
+import { Badge } from '@/components/ui/badge';
 import type { PostSummary } from '@/lib/domains/posts/types';
 import { cn, formatDate, getTagColorClasses } from '@/lib/utils';
 

@@ -1,8 +1,6 @@
-import { ObjectId } from 'mongodb';
-
 /** Denormalized snapshot - `/bookmarks` renders without a join back to `posts`. */
 export interface Bookmark {
-  _id?: ObjectId;
+  _id?: string;
   userId: string;
   postSlug: string;
   postTitle: string;

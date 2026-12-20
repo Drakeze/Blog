@@ -1,5 +1,5 @@
+import { date, getD1, iso, json, newId } from '@/lib/db';
 import { Errors } from '@/lib/errors';
-import { blogCollectionNames, getDb } from '@/lib/mongo';
 import { slugify } from '@/lib/utils';
 
 import { nextSlug } from './slug';
@@ -12,60 +12,92 @@ import type {
   PostUpdateInput,
 } from './types';
 
-const C = blogCollectionNames;
+type Row = Record<string, string | null>;
 
-function postsCol() {
-  return getDb().then((db) => db.collection<Post>(C.posts));
+function toPost(r: Row): Post {
+  return {
+    _id: r.id!,
+    title: r.title!,
+    slug: r.slug!,
+    slugHistory: json<string[]>(r.slugHistory, []),
+    content: r.content ?? '',
+    excerpt: r.excerpt ?? '',
+    coverImage: r.coverImage ?? undefined,
+    tags: json<string[]>(r.tags, []),
+    status: r.status as Post['status'],
+    authorId: r.authorId!,
+    authorName: r.authorName!,
+    authorImageUrl: r.authorImageUrl ?? undefined,
+    publishedAt: date(r.publishedAt),
+    newsletterSentAt: date(r.newsletterSentAt),
+    createdAt: new Date(r.createdAt!),
+    updatedAt: new Date(r.updatedAt!),
+  };
 }
+
+/** Every column except the (large) markdown body. */
+const SUMMARY_COLS =
+  'id, slug, title, excerpt, coverImage, tags, slugHistory, status, authorId, authorName, authorImageUrl, publishedAt, newsletterSentAt, createdAt, updatedAt';
+
+const hasTag = 'EXISTS (SELECT 1 FROM json_each(posts.tags) WHERE value = ?)';
 
 export async function listPosts(params: ListPostsParams = {}): Promise<ListPostsResult> {
   const page = params.page ?? 1;
   const limit = params.limit ?? 12;
 
-  const filter: Record<string, string> = {};
-  if (params.status && params.status !== 'all') filter.status = params.status;
-  if (params.tag) filter.tags = params.tag;
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (params.status && params.status !== 'all') {
+    where.push('status = ?');
+    args.push(params.status);
+  }
+  if (params.tag) {
+    where.push(hasTag);
+    args.push(params.tag);
+  }
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
-  const col = await postsCol();
-  const [posts, total] = await Promise.all([
-    col
-      .find(filter, { projection: { content: 0 } })
-      .sort({ publishedAt: -1, createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .toArray(),
-    col.countDocuments(filter),
+  const db = await getD1();
+  const [rows, count] = await db.batch([
+    db
+      .prepare(
+        `SELECT ${SUMMARY_COLS} FROM posts ${w} ${params.sort === 'updated' ? 'ORDER BY updatedAt DESC' : 'ORDER BY publishedAt IS NULL, publishedAt DESC, createdAt DESC'} LIMIT ? OFFSET ?`
+      )
+      .bind(...args, limit, (page - 1) * limit),
+    db.prepare(`SELECT COUNT(*) AS n FROM posts ${w}`).bind(...args),
   ]);
 
-  return { posts: posts as ListPostsResult['posts'], total, page, limit };
+  return {
+    posts: (rows.results as Row[]).map(toPost).map(({ content: _c, ...p }) => p) as PostSummary[],
+    total: (count.results[0] as { n: number }).n,
+    page,
+    limit,
+  };
 }
 
 export async function getPostBySlug(slug: string): Promise<Post | null> {
-  const col = await postsCol();
-  return col.findOne({ slug });
+  const db = await getD1();
+  const row = await db.prepare('SELECT * FROM posts WHERE slug = ?').bind(slug).first<Row>();
+  return row ? toPost(row) : null;
 }
 
 /** Every published slug - for `generateStaticParams` on the post + tag routes. */
 export async function listPublishedSlugs(): Promise<string[]> {
-  const col = await postsCol();
-  const rows = await col
-    .find({ status: 'published' }, { projection: { slug: 1 } })
-    .toArray();
-  return rows.map((r) => r.slug);
+  const db = await getD1();
+  const { results } = await db.prepare("SELECT slug FROM posts WHERE status = 'published'").all<{ slug: string }>();
+  return results.map((r) => r.slug);
 }
 
 /** Distinct tags across published posts, most-used first - for the homepage tag bar. */
 export async function listPublishedTags(): Promise<string[]> {
-  const col = await postsCol();
-  const rows = await col
-    .aggregate<{ _id: string; n: number }>([
-      { $match: { status: 'published' } },
-      { $unwind: '$tags' },
-      { $group: { _id: '$tags', n: { $sum: 1 } } },
-      { $sort: { n: -1, _id: 1 } },
-    ])
-    .toArray();
-  return rows.map((r) => r._id);
+  const db = await getD1();
+  const { results } = await db
+    .prepare(
+      `SELECT j.value AS tag, COUNT(*) AS n FROM posts, json_each(posts.tags) j
+       WHERE posts.status = 'published' GROUP BY j.value ORDER BY n DESC, tag ASC`
+    )
+    .all<{ tag: string }>();
+  return results.map((r) => r.tag);
 }
 
 /**
@@ -73,14 +105,15 @@ export async function listPublishedTags(): Promise<string[]> {
  * means the request hit a former slug and should 301 to `post.slug`.
  */
 export async function resolveSlug(slug: string): Promise<{ post: Post; redirect: boolean } | null> {
-  const col = await postsCol();
-  const direct = await col.findOne({ slug });
+  const direct = await getPostBySlug(slug);
   if (direct) return { post: direct, redirect: false };
 
-  const historical = await col.findOne({ slugHistory: slug });
-  if (historical) return { post: historical, redirect: true };
-
-  return null;
+  const db = await getD1();
+  const row = await db
+    .prepare('SELECT * FROM posts WHERE EXISTS (SELECT 1 FROM json_each(posts.slugHistory) WHERE value = ?) LIMIT 1')
+    .bind(slug)
+    .first<Row>();
+  return row ? { post: toPost(row), redirect: true } : null;
 }
 
 /** Up to `limit` published posts sharing the most tags with `slug`, for "Read next". */
@@ -90,30 +123,36 @@ export async function getRelatedPosts(
   limit = 3
 ): Promise<PostSummary[]> {
   if (tags.length === 0) return [];
-  const col = await postsCol();
-  return col
-    .aggregate<PostSummary>([
-      { $match: { slug: { $ne: slug }, status: 'published', tags: { $in: tags } } },
-      { $addFields: { shared: { $size: { $setIntersection: ['$tags', tags] } } } },
-      { $sort: { shared: -1, publishedAt: -1 } },
-      { $limit: limit },
-      { $project: { content: 0, shared: 0 } },
-    ])
-    .toArray();
+  const db = await getD1();
+  const marks = tags.map(() => '?').join(',');
+  const { results } = await db
+    .prepare(
+      `SELECT ${SUMMARY_COLS},
+         (SELECT COUNT(*) FROM json_each(posts.tags) WHERE value IN (${marks})) AS shared
+       FROM posts
+       WHERE slug != ? AND status = 'published' AND shared > 0
+       ORDER BY shared DESC, publishedAt DESC LIMIT ?`
+    )
+    .bind(...tags, slug, limit)
+    .all<Row>();
+  return results.map(toPost).map(({ content: _c, ...p }) => p) as PostSummary[];
 }
 
 export async function createPost(input: PostInput): Promise<Post> {
-  const col = await postsCol();
   const slug = slugify(input.slug ?? input.title);
   if (!slug) throw Errors.badRequest('Could not derive a slug from the title');
 
-  if (await col.findOne({ $or: [{ slug }, { slugHistory: slug }] })) {
-    throw Errors.conflict('A post with this slug already exists');
-  }
+  const db = await getD1();
+  const taken = await db
+    .prepare('SELECT 1 FROM posts WHERE slug = ?1 OR EXISTS (SELECT 1 FROM json_each(posts.slugHistory) WHERE value = ?1)')
+    .bind(slug)
+    .first();
+  if (taken) throw Errors.conflict('A post with this slug already exists');
 
   const now = new Date();
   const status = input.status ?? 'draft';
-  const doc: Post = {
+  const post: Post = {
+    _id: newId(),
     title: input.title,
     slug,
     slugHistory: [],
@@ -130,8 +169,23 @@ export async function createPost(input: PostInput): Promise<Post> {
     updatedAt: now,
   };
 
-  const res = await col.insertOne(doc);
-  return { ...doc, _id: res.insertedId };
+  try {
+    await db
+      .prepare(
+        `INSERT INTO posts (id, slug, title, content, excerpt, coverImage, tags, slugHistory, status, authorId, authorName, authorImageUrl, publishedAt, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        post._id, slug, post.title, post.content, post.excerpt, post.coverImage ?? null,
+        JSON.stringify(post.tags), status, post.authorId, post.authorName, post.authorImageUrl ?? null,
+        iso(post.publishedAt), iso(now), iso(now)
+      )
+      .run();
+  } catch (err) {
+    if (/UNIQUE/i.test(String(err))) throw Errors.conflict('A post with this slug already exists');
+    throw err;
+  }
+  return post;
 }
 
 const UPDATABLE = [
@@ -145,52 +199,58 @@ const UPDATABLE = [
 ] as const;
 
 export async function updatePost(slug: string, input: PostUpdateInput): Promise<Post | null> {
-  const col = await postsCol();
-  const existing = await col.findOne({ slug });
+  const existing = await getPostBySlug(slug);
   if (!existing) return null;
 
   const now = new Date();
-  const set: Record<string, unknown> = { updatedAt: now };
+  const set: Record<string, string | null> = { updatedAt: now.toISOString() };
 
   for (const key of UPDATABLE) {
-    if (input[key] !== undefined) set[key] = input[key];
+    const v = input[key];
+    if (v !== undefined) set[key] = key === 'tags' ? JSON.stringify(v) : (v as string | null);
   }
 
   if (input.status && input.status !== existing.status) {
     set.status = input.status;
-    if (input.status === 'published' && !existing.publishedAt) set.publishedAt = now;
+    if (input.status === 'published' && !existing.publishedAt) set.publishedAt = now.toISOString();
   }
 
+  const db = await getD1();
   const slugChange = nextSlug(existing.slug, input.slug, existing.slugHistory ?? []);
   if (slugChange) {
-    if (await col.findOne({ slug: slugChange.slug })) {
+    if (await db.prepare('SELECT 1 FROM posts WHERE slug = ?').bind(slugChange.slug).first()) {
       throw Errors.conflict('A post with this slug already exists');
     }
     set.slug = slugChange.slug;
-    set.slugHistory = slugChange.slugHistory;
+    set.slugHistory = JSON.stringify(slugChange.slugHistory);
   }
 
-  return col.findOneAndUpdate({ slug }, { $set: set }, { returnDocument: 'after' });
+  const cols = Object.keys(set);
+  try {
+    await db
+      .prepare(`UPDATE posts SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE slug = ?`)
+      .bind(...cols.map((c) => set[c]), slug)
+      .run();
+  } catch (err) {
+    if (/UNIQUE/i.test(String(err))) throw Errors.conflict('A post with this slug already exists');
+    throw err;
+  }
+  return getPostBySlug(set.slug ?? slug);
 }
 
+/** Comments/likes/bookmarks go with it via ON DELETE CASCADE (migrations/0001_init.sql). */
 export async function deletePost(slug: string): Promise<boolean> {
-  const db = await getDb();
-  const removed = await db.collection<Post>(C.posts).findOneAndDelete({ slug });
-  if (!removed) return false;
-
-  // Cascade - comments/likes/bookmarks all key off the slug.
-  await Promise.all([
-    db.collection(C.comments).deleteMany({ postId: slug }),
-    db.collection(C.likes).deleteMany({ postSlug: slug }),
-    db.collection(C.bookmarks).deleteMany({ postSlug: slug }),
-  ]);
-
-  return true;
+  const db = await getD1();
+  const res = await db.prepare('DELETE FROM posts WHERE slug = ?').bind(slug).run();
+  return res.meta.changes > 0;
 }
 
-export async function countPosts(filter: Record<string, unknown> = {}): Promise<number> {
-  const col = await postsCol();
-  return col.countDocuments(filter);
+export async function countPosts(filter: { status?: string } = {}): Promise<number> {
+  const db = await getD1();
+  const row = filter.status
+    ? await db.prepare('SELECT COUNT(*) AS n FROM posts WHERE status = ?').bind(filter.status).first<{ n: number }>()
+    : await db.prepare('SELECT COUNT(*) AS n FROM posts').first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 /**
@@ -203,10 +263,10 @@ export async function countPosts(filter: Record<string, unknown> = {}): Promise<
  * delivery when a batch send failed partway.
  */
 export async function claimNewsletterSend(slug: string): Promise<boolean> {
-  const col = await postsCol();
-  const prev = await col.findOneAndUpdate(
-    { slug, newsletterSentAt: { $exists: false } },
-    { $set: { newsletterSentAt: new Date() } }
-  );
-  return prev !== null;
+  const db = await getD1();
+  const res = await db
+    .prepare('UPDATE posts SET newsletterSentAt = ? WHERE slug = ? AND newsletterSentAt IS NULL')
+    .bind(new Date().toISOString(), slug)
+    .run();
+  return res.meta.changes > 0;
 }

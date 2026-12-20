@@ -13,14 +13,22 @@ const fakeEnv = {
 let inserted: Array<Record<string, unknown>> = [];
 
 mock.module('@/lib/env', () => fakeEnv);
-mock.module('@/lib/mongo', () => ({
-  blogCollectionNames: { emailLogs: 'email_logs' },
-  getDb: async () => ({
-    collection: () => ({
-      insertOne: async (doc: Record<string, unknown>) => {
-        inserted.push(doc);
-      },
+const realDb = await import('@/lib/db');
+// email_logs insert binds (id, to, template, subject, status, ...) - decode it back into a row.
+mock.module('@/lib/db', () => ({
+  ...realDb,
+  getD1: async () => ({
+    prepare: () => ({
+      bind: (_id: string, to: string, template: string, subject: string | null, status: string) => ({
+        to,
+        template,
+        subject,
+        status,
+      }),
     }),
+    batch: async (stmts: Array<Record<string, unknown>>) => {
+      inserted.push(...stmts);
+    },
   }),
 }));
 mock.module('./resend', () => ({

@@ -6,7 +6,7 @@ import { likeInputSchema } from './likes/validators';
 import { listPostsQuerySchema, postInputSchema } from './posts/validators';
 import { tokenSchema } from './subscribers/validators';
 
-// An operator object must never survive validation into a Mongo filter.
+// An operator object must never survive validation into a query.
 const operator = { $ne: null };
 
 test('like fields reject operator objects', () => {

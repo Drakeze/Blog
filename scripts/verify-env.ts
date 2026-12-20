@@ -1,5 +1,4 @@
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
-import { MongoClient } from 'mongodb';
 
 // Presence + live-validity check for every env var the app needs. Run against
 // whatever env is loaded (`.env` locally; paste prod values to check Vercel).
@@ -7,7 +6,6 @@ import { MongoClient } from 'mongodb';
 // See docs/ENV.md for what each var is and where it must be set.
 
 const REQUIRED = [
-  'DATABASE_URL',
   'NEXT_PUBLIC_SITE_URL',
   'NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY',
   'CLERK_SECRET_KEY',
@@ -54,21 +52,7 @@ for (const key of OPTIONAL) {
   else warn(key, 'not set');
 }
 
-// --- DB target ------------------------------------------------------------
-const dbName = (process.env.DATABASE_URL ?? '').match(/\/([^/?]+)(\?|$)/)?.[1] ?? '(default)';
-console.log(`\n── MongoDB (target database: ${dbName}) ──`);
-if (dbName === 'blog_db') warn('target is PRODUCTION (blog_db)', 'expected blog_db_dev for local');
-try {
-  const client = new MongoClient(process.env.DATABASE_URL ?? '', {
-    serverSelectionTimeoutMS: 10_000,
-  });
-  await client.connect();
-  await client.db().command({ ping: 1 });
-  await client.close();
-  ok('DATABASE_URL (ping ok)');
-} catch (err) {
-  bad('DATABASE_URL', (err as Error).message);
-}
+// The database is the D1 binding `DB` (wrangler.jsonc), not an env var - see `bun run db:migrate`.
 
 // --- Clerk --------------------------------------------------------------
 console.log('\n── Clerk ──');
