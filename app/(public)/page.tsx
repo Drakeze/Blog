@@ -3,8 +3,10 @@ import { TagBar } from '@/components/site/tag-bar';
 import { listPosts, listPublishedTags } from '@/lib/domains/posts/service';
 import { site } from '@/lib/site';
 
-// Static + ISR - the homepage is the hot path for readers.
-export const revalidate = 60;
+// Rendered per request. A build-time prerender would query a D1 that has no
+// tables on CI (and bake an empty list into the deploy), and this app has no
+// incremental cache to revalidate it. One indexed D1 read per view is cheap.
+export const dynamic = 'force-dynamic';
 
 // The recent archive. Numbered pagination isn't worth adding until the list
 // actually gets long; a tag filter (/tags/[tag]) covers navigation until then.
